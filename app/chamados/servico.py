@@ -1,14 +1,14 @@
 """Regras do módulo de chamados.
 
-Repare nas chamadas para `usuarios.servico`, `inventario.servico` e
-`notificacoes.servico`: no monólito elas são chamadas de função, dentro do
-mesmo processo. Em microsserviços, elas viram chamadas pela rede ou eventos.
+As consultas de ativo e técnico são locais no monólito e injetadas
+pelo serviço de Chamados na implantação distribuída.
 
 Permissões:
 - solicitante: abre chamados e só vê, comenta e fecha os próprios;
 - técnico e admin: veem todos, atribuem e mudam o status.
 """
 from collections import Counter
+from collections.abc import Callable
 from datetime import datetime, timedelta
 
 from sqlalchemy.orm import Session
@@ -17,10 +17,8 @@ from app.chamados import repositorio
 from app.chamados.esquemas import ChamadoCriar, ComentarioCriar
 from app.chamados.modelos import Chamado, Comentario
 from app.erros import NaoEncontrado, RegraDeNegocio, SemPermissao
-from app.inventario import servico as inventario
+from app.auth.identidade import Identidade
 from app.notificacoes import servico as notificacoes
-from app.usuarios import servico as usuarios
-from app.usuarios.modelos import Usuario
 
 # Prazo para resolver o chamado, conforme a prioridade (SLA)
 HORAS_SLA = {"critica": 4, "alta": 8, "media": 24, "baixa": 72}
@@ -36,7 +34,7 @@ TRANSICOES = {
 EQUIPE = ("tecnico", "admin")
 
 
-def eh_equipe(usuario: Usuario) -> bool:
+def eh_equipe(usuario: Identidade) -> bool:
     return usuario.perfil in EQUIPE
 
 
@@ -44,9 +42,15 @@ def calcular_prazo(prioridade: str, inicio: datetime) -> datetime:
     return inicio + timedelta(hours=HORAS_SLA[prioridade])
 
 
-def abrir(db: Session, dados: ChamadoCriar, usuario: Usuario) -> Chamado:
+def abrir(db: Session, dados: ChamadoCriar, usuario: Identidade,
+          *, conferir_ativo: Callable[[int], None] | None = None) -> Chamado:
     if dados.ativo_id is not None:
-        inventario.obter(db, dados.ativo_id)                         # vira chamada HTTP
+        if conferir_ativo is None:
+            from app.inventario import servico as inventario
+
+            inventario.obter(db, dados.ativo_id)
+        else:
+            conferir_ativo(dados.ativo_id)
 
     agora = datetime.now()
     chamado = repositorio.salvar(db, Chamado(
@@ -60,7 +64,7 @@ def abrir(db: Session, dados: ChamadoCriar, usuario: Usuario) -> Chamado:
     return chamado
 
 
-def obter(db: Session, chamado_id: int, usuario: Usuario) -> Chamado:
+def obter(db: Session, chamado_id: int, usuario: Identidade) -> Chamado:
     chamado = repositorio.buscar_por_id(db, chamado_id)
     # Para quem não pode ver, responde "não encontrado": não revela que o chamado existe
     if chamado is None or not (eh_equipe(usuario) or chamado.solicitante_id == usuario.id):
@@ -68,29 +72,35 @@ def obter(db: Session, chamado_id: int, usuario: Usuario) -> Chamado:
     return chamado
 
 
-def listar(db: Session, usuario: Usuario, status: str | None = None, tecnico_id: int | None = None) -> list[Chamado]:
+def listar(db: Session, usuario: Identidade, status: str | None = None, tecnico_id: int | None = None) -> list[Chamado]:
     solicitante_id = None if eh_equipe(usuario) else usuario.id
     return repositorio.listar(db, status, tecnico_id, solicitante_id)
 
 
-def atribuir(db: Session, chamado_id: int, tecnico_id: int, usuario: Usuario) -> Chamado:
+def atribuir(db: Session, chamado_id: int, tecnico_id: int, usuario: Identidade,
+             *, conferir_tecnico: Callable[[int], None] | None = None) -> Chamado:
     if not eh_equipe(usuario):
         raise SemPermissao("Só técnicos e administradores atribuem chamados.")
     chamado = obter(db, chamado_id, usuario)
     if chamado.status in ("resolvido", "fechado"):
         raise RegraDeNegocio("Não é possível atribuir um chamado resolvido ou fechado.")
-    tecnico = usuarios.obter_tecnico(db, tecnico_id)                 # vira chamada HTTP
-    chamado.tecnico_id = tecnico.id
+    if conferir_tecnico is None:
+        from app.usuarios import servico as usuarios
+
+        usuarios.obter_tecnico(db, tecnico_id)
+    else:
+        conferir_tecnico(tecnico_id)
+    chamado.tecnico_id = tecnico_id
     if chamado.status == "aberto":
         chamado.status = "em_atendimento"
     repositorio.salvar(db, chamado)
     notificacoes.notificar(                                          # vira evento ChamadoAtribuido
-        db, "ChamadoAtribuido", tecnico.id, f"O chamado #{chamado.id} foi atribuído a você."
+        db, "ChamadoAtribuido", tecnico_id, f"O chamado #{chamado.id} foi atribuído a você."
     )
     return chamado
 
 
-def mudar_status(db: Session, chamado_id: int, novo_status: str, usuario: Usuario) -> Chamado:
+def mudar_status(db: Session, chamado_id: int, novo_status: str, usuario: Identidade) -> Chamado:
     chamado = obter(db, chamado_id, usuario)
     # O solicitante só pode confirmar (fechar) ou reabrir o próprio chamado resolvido
     pode_solicitante = chamado.status == "resolvido" and novo_status in ("fechado", "em_atendimento")
@@ -110,7 +120,7 @@ def mudar_status(db: Session, chamado_id: int, novo_status: str, usuario: Usuari
     return chamado
 
 
-def comentar(db: Session, chamado_id: int, dados: ComentarioCriar, usuario: Usuario) -> Comentario:
+def comentar(db: Session, chamado_id: int, dados: ComentarioCriar, usuario: Identidade) -> Comentario:
     chamado = obter(db, chamado_id, usuario)
     if chamado.status == "fechado":
         raise RegraDeNegocio("Chamados fechados não recebem comentários.")
@@ -119,7 +129,7 @@ def comentar(db: Session, chamado_id: int, dados: ComentarioCriar, usuario: Usua
     ))
 
 
-def painel(db: Session, usuario: Usuario) -> dict:
+def painel(db: Session, usuario: Identidade) -> dict:
     chamados = listar(db, usuario)
     agora = datetime.now()
     atrasados = sum(1 for c in chamados if c.status in ("aberto", "em_atendimento") and c.prazo_sla < agora)

@@ -6,6 +6,7 @@ import secrets
 log = logging.getLogger("helpdesk")
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./helpdesk.db")
+CHAMADOS_ISOLADO = os.getenv("CHAMADOS_ISOLADO") == "1"
 
 # Segredo usado para assinar os tokens JWT. Em produção, defina JWT_SEGREDO.
 # Sem ele, um segredo aleatório é gerado a cada início (os logins expiram ao reiniciar).
