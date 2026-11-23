@@ -1,22 +1,26 @@
+name: helpdesk-distribuido
+
+include:
+  - compose.servicos.yml
+
 services:
-  helpdesk:
-    build: .
-    ports:
-      - "127.0.0.1:8000:8000"   # só acessível pelo próprio computador
-    env_file:
-      - path: .env
-        required: false
+  gateway:
+    build:
+      context: .
+      dockerfile: servicos/gateway/Dockerfile
     environment:
-      DADOS_EXEMPLO: ${DADOS_EXEMPLO:-1}
-    volumes:
-      - dados:/dados
+      DOCS: ${DOCS:-1}
+    ports:
+      - "127.0.0.1:${GATEWAY_PORTA:-8000}:8000"
     read_only: true
-    tmpfs:
-      - /tmp
+    tmpfs: /tmp
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
-
-volumes:
-  dados:
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/saude', timeout=6).close()"]
+      interval: 5s
+      timeout: 7s
+      retries: 3
+      start_period: 15s

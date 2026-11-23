@@ -1,0 +1,65 @@
+name: helpdesk-servicos
+
+x-padrao: &padrao
+  env_file:
+    - path: .env
+      required: false
+  read_only: true
+  tmpfs: /tmp
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  healthcheck:
+    test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/saude', timeout=2).close()"]
+    interval: 5s
+    timeout: 3s
+    retries: 3
+    start_period: 10s
+
+x-ambiente: &ambiente
+  JWT_SEGREDO: ${JWT_SEGREDO:?Configure JWT_SEGREDO no .env ou no shell}
+  DOCS: ${DOCS:-1}
+
+services:
+  usuarios:
+    <<: *padrao
+    build:
+      context: .
+      dockerfile: servicos/usuarios/Dockerfile
+    environment:
+      <<: *ambiente
+      DATABASE_URL: sqlite:////dados/usuarios.db
+      PROXY_CONFIAVEL: gateway
+    volumes:
+      - dados_usuarios:/dados
+
+  inventario:
+    <<: *padrao
+    build:
+      context: .
+      dockerfile: servicos/inventario/Dockerfile
+    environment:
+      <<: *ambiente
+      DATABASE_URL: sqlite:////dados/inventario.db
+    volumes:
+      - dados_inventario:/dados
+
+  chamados:
+    <<: *padrao
+    build:
+      context: .
+      dockerfile: servicos/chamados/Dockerfile
+    environment:
+      <<: *ambiente
+      DATABASE_URL: sqlite:////dados/chamados.db
+      CHAMADOS_ISOLADO: "1"
+      USUARIOS_URL: http://usuarios:8000
+      INVENTARIO_URL: http://inventario:8000
+    volumes:
+      - dados_chamados:/dados
+
+volumes:
+  dados_usuarios:
+  dados_inventario:
+  dados_chamados:

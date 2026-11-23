@@ -1,4 +1,7 @@
+import os
+import socket
 from datetime import datetime
+from ipaddress import ip_address
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
@@ -12,6 +15,22 @@ from app.usuarios.esquemas import UsuarioSaida
 from app.usuarios.modelos import Usuario
 
 router = APIRouter(prefix="/auth", tags=["Autenticação"])
+PROXY_CONFIAVEL = os.getenv("PROXY_CONFIAVEL")
+
+
+def ip_do_cliente(request: Request) -> str:
+    origem = request.client.host if request.client else "-"
+    encaminhado = request.headers.get("x-forwarded-for")
+    if not PROXY_CONFIAVEL or not encaminhado:
+        return origem
+    try:
+        ip = ip_address(encaminhado)
+        enderecos = socket.getaddrinfo(PROXY_CONFIAVEL, None, type=socket.SOCK_STREAM)
+    except (OSError, ValueError):
+        return origem
+    if any(origem == endereco[4][0] for endereco in enderecos):
+        return str(ip)
+    return origem
 
 
 class Login(BaseModel):
@@ -30,7 +49,7 @@ class TokenSaida(BaseModel):
 @router.post("/login", response_model=TokenSaida)
 def login(dados: Login, request: Request, db: Session = Depends(get_db)):
     email = dados.email.lower()
-    chave = f"{email}|{request.client.host if request.client else '-'}"
+    chave = f"{email}|{ip_do_cliente(request)}"
     if limite.bloqueado(chave):
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Muitas tentativas. Tente de novo em alguns minutos.")
 
