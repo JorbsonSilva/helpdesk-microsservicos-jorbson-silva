@@ -1,0 +1,24 @@
+name: helpdesk-inventario
+
+services:
+  inventario:
+    build:
+      context: ../..
+      dockerfile: servicos/inventario/Dockerfile
+    env_file:
+      - path: ../../.env
+        required: false
+    environment:
+      DATABASE_URL: sqlite:////dados/inventario.db
+      JWT_SEGREDO:
+    volumes:
+      - dados_inventario:/dados
+    read_only: true
+    tmpfs: /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  dados_inventario:
