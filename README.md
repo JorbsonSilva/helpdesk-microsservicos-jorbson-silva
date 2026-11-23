@@ -1,10 +1,30 @@
-# HelpDesk TI · versão monolítica
+# HelpDesk TI
+
+**Vídeo de apresentação:** link a inserir após a publicação.
 
 Sistema de chamados de TI (no estilo de um GLPI simplificado), feito em **Python + FastAPI**.
-É a aplicação base da atividade de **Arquitetura de Software**: hoje ela é um **monólito**;
-a missão de cada aluno é transformá-la em **microsserviços** (veja [DESAFIO.md](DESAFIO.md)).
+A aplicação original é a base monolítica da atividade de **Arquitetura de Software**.
+O [desafio](DESAFIO.md) é migrá-la para microsserviços preservando suas funcionalidades.
 
-## Telas do sistema
+## Arquitetura distribuída
+
+O API Gateway FastAPI serve a interface e é o único contêiner com porta publicada. Inventário e Chamados validam o JWT e confirmam a conta e o perfil atual em `GET /auth/eu` de Usuários. Contas desativadas recebem `401`. Se Usuários estiver indisponível, as operações protegidas retornam `503`. Chamados consulta técnico e equipamento por HTTP, com timeout, e mantém comentários e notificações no próprio banco.
+
+```mermaid
+flowchart LR
+    Tela[Navegador] --> Gateway[API Gateway :8000]
+    Gateway --> Usuarios[Usuários]
+    Gateway --> Inventario[Inventário]
+    Gateway --> Chamados[Chamados e Notificações]
+    Inventario -->|HTTP: confirma conta| Usuarios
+    Chamados -->|HTTP| Usuarios
+    Chamados -->|HTTP| Inventario
+    Usuarios --> DBU[(SQLite Usuários)]
+    Inventario --> DBI[(SQLite Inventário)]
+    Chamados --> DBC[(SQLite Chamados)]
+```
+
+## Telas do monólito de referência
 
 ![Demonstração: entrar, abrir, atribuir, resolver e fechar um chamado](docs/demo.gif)
 
@@ -37,11 +57,19 @@ a missão de cada aluno é transformá-la em **microsserviços** (veja [DESAFIO.
 
 **Com Docker**
 
+Copie `.env.example` para `.env` e defina em `JWT_SEGREDO` um valor aleatório de pelo menos 32 caracteres. O mesmo segredo é distribuído aos três serviços.
+
 ```bash
 docker compose up --build
 ```
 
-**Sem Docker** (Python 3.11 ou mais novo)
+Para iniciar em segundo plano e aguardar as verificações de saúde, use `docker compose up --build -d --wait`. Consulte o estado dos contêineres com `docker compose ps`.
+
+**Monólito de referência**
+
+Para subir o monólito com Docker, use `docker compose -f compose.monolito.yml up --build` com a porta 8000 livre.
+
+Sem Docker, use Python 3.11 ou mais novo.
 
 ```bash
 pip install -r requirements-dev.txt
@@ -72,6 +100,7 @@ Dicas:
 - Para testar as permissões, entre como **Ana**: ela não vê os chamados do Bruno.
 - Para trocar a senha de todas as contas, defina `SENHA_EXEMPLO` no arquivo `.env`.
 - As contas só são criadas quando o sistema sobe com `DADOS_EXEMPLO=1` (o padrão), e só na primeira vez, com o banco vazio.
+- Em uma instalação distribuída nova, o SQLite de Chamados começa vazio. Crie os chamados de demonstração pela interface.
 
 > Estas contas têm senha conhecida e servem só para aula. Em produção, use `DADOS_EXEMPLO=0`.
 
@@ -82,19 +111,38 @@ O arquivo `.env` nunca deve ir para o GitHub (ele já está no `.gitignore`).
 
 ## Testes
 
+A suíte distribuída usa Python 3.12 e Docker Compose. Ela sobe um projeto com segredo, porta e volumes descartáveis e testa as APIs pelo Gateway e pela rede interna.
+
 ```bash
+python3 -B tests/distribuido.py
+```
+
+Os 36 testes originais exercitam o monólito.
+
+```bash
+python -m pip install -r requirements-dev.txt
 pytest -q
 ```
 
-São 36 testes, incluindo **testes de segurança** (`tests/test_seguranca.py`): login, token falso ou vencido,
-bloqueio de tentativas, permissões por perfil, campos extras e limites de tamanho.
-A cada envio ao GitHub, os testes rodam sozinhos e o `pip-audit` confere se alguma dependência tem falha conhecida.
+Os 36 casos incluem login, expiração de token, bloqueio de tentativas, permissões por perfil, campos extras e limites de tamanho.
+
+## Verificações de saúde
+
+Usuários, Inventário e Chamados oferecem `GET /saude` na rede interna. Cada um retorna `200` com `{"status":"ok"}` quando seu processo responde. Essas rotas verificam o processo, sem consultar o banco ou outro serviço.
+
+O Gateway agrega os três estados em `http://127.0.0.1:8000/saude`. Retorna `200` quando todos respondem e `503` com `status: degradado` quando algum fica indisponível. A resposta inclui apenas o estado e os nomes lógicos dos serviços. O Compose padrão usa essas rotas como health checks.
+
+## Integração contínua
+
+O workflow [Testes e segurança](.github/workflows/testes.yml) roda em pushes e pull requests com Python 3.12. O job do monólito executa `pytest -q` e `pip-audit`. O job distribuído executa `python -B tests/distribuido.py` com Docker Compose. A suíte gera seu próprio segredo e dispensa configuração de credenciais no GitHub. Uma falha de teste faz o job falhar.
+
+As suítes foram validadas localmente. A primeira execução do workflow com a arquitetura distribuída no GitHub ainda está pendente.
 
 ## Segurança
 
 Veja o que está protegido e o que fazer antes de usar em produção em [SECURITY.md](SECURITY.md).
 
-## Arquitetura atual (monólito)
+## Arquitetura original do monólito
 
 Uma aplicação, um banco e uma implantação. O código é dividido em **módulos**, e cada módulo
 só usa a **porta pública** do outro (o arquivo `servico.py`).
@@ -132,8 +180,7 @@ app/
 └── notificacoes/
 ```
 
-Em `app/chamados/servico.py`, os comentários `# vira chamada HTTP` e `# vira evento` marcam
-os pontos que mudam quando o sistema for separado.
+Na arquitetura distribuída, Chamados consulta Usuários e Inventário por HTTP. As notificações são armazenadas no próprio serviço de Chamados.
 
 ## Rotas principais
 
