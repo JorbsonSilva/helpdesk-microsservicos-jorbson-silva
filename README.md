@@ -1,6 +1,6 @@
 # HelpDesk TI
 
-**Vídeo de apresentação:** link a inserir após a publicação.
+**Vídeo de apresentação:** https://drive.google.com/file/d/1HaIPjRNewaKv3vT9fc3MNZsMpih037xt/view?usp=sharing.
 
 Sistema de chamados de TI (no estilo de um GLPI simplificado), feito em **Python + FastAPI**.
 A aplicação original é a base monolítica da atividade de **Arquitetura de Software**.
